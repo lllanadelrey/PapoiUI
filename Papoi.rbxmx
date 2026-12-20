@@ -241,6 +241,7 @@ function Papoi.new(options)
         end
         if token then
             self:Connect(b.Activated, function()
+                if enabledFn and not enabledFn() then return end
                 b.BackgroundColor3 = base():Lerp(self.Theme.Text, 0.18)
                 task.delay(0.08, function()
                     if b.Parent then anim(b, { BackgroundColor3 = enabledFn and not enabledFn() and self.Theme.Hover or base() }) end
@@ -258,7 +259,8 @@ function Papoi.new(options)
         local live = {}
         for _, b in ipairs(self.Bindings) do
             if b[1].Parent then
-                cancelTween(b[1])
+                -- Trocar as cores não deve interromper o movimento de uma página ou aviso.
+                if not b[1]:IsA("CanvasGroup") and not b[1]:IsA("ScrollingFrame") then cancelTween(b[1]) end
                 local key = b[3]
                 b[1][b[2]] = type(key) == "function" and key() or self.Theme[key]
                 live[#live + 1] = b
@@ -353,8 +355,13 @@ function Papoi.new(options)
         pcall(playChime,kind)
     end
 
+    local function cancelHold()
+        if UI.stopHold then UI.stopHold() end
+    end
+
     function UI:Destroy(external)
         if self.Destroyed then return end
+        cancelHold()
         if self.releaseSlider then self.releaseSlider() end
         self.Destroyed = true
         if self.CancelCapture then self.CancelCapture() end
@@ -368,6 +375,8 @@ function Papoi.new(options)
         self.Dynamic = {}
         self.Bindings = {}
         self.ActiveTab = nil
+        self.tabs = {}
+        self.statusDot,self.statusText,self.ScaleObj=nil,nil,nil
     end
 
     UI.Unload = UI.Destroy
@@ -601,8 +610,19 @@ function Papoi.new(options)
                 end
                 UI:Refresh()
             end
-            local function press(direction)
-                if holding then return end
+            local owner
+            local function release()
+                holding=false
+                holdGen+=1
+                if UI.holdInput==owner and owner then
+                    UI.stopHold,UI.holdInput=nil,nil
+                end
+                owner=nil
+            end
+            local function press(direction,input)
+                if holding or UI.stopHold or UI.releaseSlider then return end
+                owner=input
+                UI.stopHold,UI.holdInput=release,input
                 holding = true
                 holdGen = holdGen + 1
                 local gen = holdGen
@@ -616,22 +636,16 @@ function Papoi.new(options)
                         reps = reps + 1
                         task.wait(0.05)
                     end
-                    if gen == holdGen then holding = false end
+                    if gen == holdGen then release() end
                 end)
-            end
-            local function release()
-                holding = false
-                holdGen = holdGen + 1
             end
             local function down(input, direction)
                 if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-                    press(direction)
+                    press(direction,input)
                 end
             end
             local function up(input)
-                if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-                    release()
-                end
+                if input==owner then release() end
             end
             UI:Connect(minus.InputBegan, function(input) down(input, -1) end)
             UI:Connect(plus.InputBegan, function(input) down(input, 1) end)
@@ -822,7 +836,7 @@ function Papoi.new(options)
                 UI.legacyMenu=true
                 UI.CapturingKey=true
                 UI:Connect(UserInputService.InputBegan,function(input,processed)
-                    if processed or input.KeyCode~=Enum.KeyCode.F1 or UserInputService:GetFocusedTextBox() then return end
+                    if processed or UI.CancelCapture or input.KeyCode~=Enum.KeyCode.F1 or UserInputService:GetFocusedTextBox() then return end
                     UI:SetVisible(not UI.Visible)
                 end)
             end
@@ -851,7 +865,7 @@ function Papoi.new(options)
         local captureConn, focusConn = nil, nil
         local function stopCapture()
             capturing = false
-            UI.CapturingKey = false
+            UI.CapturingKey = UI.legacyMenu==true
             UI.CancelCapture = nil
             if captureConn then
                 UI:Disconnect(captureConn)
@@ -881,6 +895,7 @@ function Papoi.new(options)
                 sync()
                 return
             end
+            if UI.CancelCapture then UI.CancelCapture() end
             capturing = true
             UI.CapturingKey = true
             UI.CancelCapture = function()
@@ -1080,12 +1095,16 @@ function Papoi.new(options)
     local accents={{"á","a"},{"à","a"},{"ã","a"},{"â","a"},{"é","e"},{"ê","e"},{"í","i"},{"ó","o"},{"ô","o"},{"õ","o"},{"ú","u"},{"ç","c"}}
     local function normalize(s)
         local a=string.lower(s)
+        if not a:find("[\128-\255]") then return a end
+        a=a:gsub("Á","a"):gsub("À","a"):gsub("Ã","a"):gsub("Â","a"):gsub("É","e"):gsub("Ê","e")
+            :gsub("Í","i"):gsub("Ó","o"):gsub("Ô","o"):gsub("Õ","o"):gsub("Ú","u"):gsub("Ç","c")
         for _,pair in ipairs(accents) do
             a=string.gsub(a,pair[1],pair[2])
         end
         return a
     end
     local function filter()
+        cancelHold()
         local tab=UI.ActiveTab
         if not tab then return end
         local query=normalize(search.Text):match("^%s*(.-)%s*$")
@@ -1177,6 +1196,11 @@ function Papoi.new(options)
         content.Position=size(compact and 8 or rail,top)
         content.Size=pos(1,compact and -16 or -rail-10,1,-top-10)
         for _,tab in ipairs(tabs) do arrange(tab) end
+        if changed and self.ActiveTab then
+            local stride=compact and (self.ActiveTab.btn.Size.X.Offset+4) or 50
+            local edge=self.ActiveTab.index*stride
+            nav.CanvasPosition=compact and Vector2.new(math.max(0,edge-width+24),0) or Vector2.new(0,math.max(0,edge-height+132))
+        end
         place()
     end
     function UI:SetScale(value)
@@ -1196,8 +1220,14 @@ function Papoi.new(options)
     function UI:SetReducedMotion(value)
         self.ReducedMotion=value==true
     end
+    local drag
     function UI:SetVisible(show)
         if self.Destroyed then return end
+        if not show then
+            cancelHold()
+            if drag and xy and config.onMove then config.onMove(xy) end
+            drag=nil
+        end
         self.Visible=show
         self.epoch=(self.epoch or 0)+1
         local id=self.epoch
@@ -1226,8 +1256,8 @@ function Papoi.new(options)
     end
     UI:Connect(close.Activated,function() UI:SetVisible(false) end)
     UI:Connect(restore.Activated,function() UI:SetVisible(true) end)
-    local drag
     UI:Connect(header.InputBegan,function(input)
+        if drag or UI.releaseSlider or UI.stopHold or not UI.Visible then return end
         if input.UserInputType~=Enum.UserInputType.MouseButton1 and input.UserInputType~=Enum.UserInputType.Touch then return end
         if compact and input.Position.X&gt;=searchWrap.AbsolutePosition.X then return end
         cancelTween(root)
@@ -1241,11 +1271,13 @@ function Papoi.new(options)
         xy=reposition(drag.origin.X.Offset+delta.X,drag.origin.Y.Offset+delta.Y)
     end)
     local function drop()
+        cancelHold()
         if UI.releaseSlider then UI.releaseSlider() end
         if drag and xy and config.onMove then config.onMove(xy) end
         drag=nil
     end
     UI:Connect(UserInputService.InputEnded,function(input)
+        if input==UI.holdInput then cancelHold() end
         if UI.endSlider then UI.endSlider(input) end
         if drag and input==drag.event then drop() end
     end)
@@ -1259,6 +1291,7 @@ function Papoi.new(options)
         if UI.Destroyed then return end
         if UI.CancelCapture then UI.CancelCapture() end
         if UI.ActiveTab==self then return end
+        cancelHold()
         local previous=UI.ActiveTab
         if UI.releaseSlider then UI.releaseSlider() end
         if previous then
@@ -1356,6 +1389,7 @@ function Papoi.new(options)
             local plot=UI:Frame(row,{Position=size(0,34),Size=pos(1,0,0,52),ClipsDescendants=true})
             local strip=UI:Frame(plot,{Size=UDim2.fromScale(1,1)})
             local segments,bars,history={},{},{}
+            local previous,previousWidth
             local fade=NumberSequence.new(0,1)
             local function addSegment(j)
                 local bar=UI:Frame(strip,{Visible=false,AnchorPoint=Vector2.new(.5,1),BackgroundTransparency=.78},token)
@@ -1367,6 +1401,7 @@ function Papoi.new(options)
                 if not n or n&lt;=0 then
                     value.Text="—"..unit
                     summary.Text=""
+                    previous=nil
                     table.clear(history)
                     strip.Visible=false
                     return
@@ -1381,9 +1416,12 @@ function Papoi.new(options)
                 end
                 value.Text=tostring(n)..unit
                 summary.Text=string.format("Méd. %d · %s %d",math.round(sum/(#history-first+1)),isPing and "Máx." or "Mín.",isPing and hi or lo)
+                local w=plot.AbsoluteSize.X/math.max(scale.Scale,.01)
+                if #history==count+2 and #segments==count+1 and history[1]==n and lo==hi and previous==n and previousWidth==w then return end
+                previous,previousWidth=lo==hi and n or nil,w
                 local span=math.max(hi-lo,isPing and 24 or 14)
                 local function y(x) return 25+((lo+hi)*.5-x)*38/span end
-                local step=plot.AbsoluteSize.X/math.max(scale.Scale,.01)/count
+                local step=w/count
                 strip.Visible=true
                 local needed=#history-1
                 if needed&gt;#segments then addSegment(needed) end
@@ -1471,13 +1509,14 @@ function Papoi.new(options)
         self.ThemeName=name
         self.Theme=table.clone(THEMES[name])
         self:ApplyTheme()
-        place()
+        if self.Visible then place() end
         for _,tab in ipairs(tabs) do
             tab.btn.BackgroundTransparency=tab==self.ActiveTab and 0 or 1
             tab.caption.TextColor3=tab==self.ActiveTab and self.Theme.Text or self.Theme.Muted
         end
-        self:Refresh()
         if config.onTheme then config.onTheme(name) end
+        self:Refresh()
+        self:LayoutToasts()
         return true
     end
     UI:Connect(gui.Destroying,function() if not UI.Destroyed then UI:Destroy(true) end end)
