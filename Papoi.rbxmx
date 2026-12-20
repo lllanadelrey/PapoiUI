@@ -59,10 +59,12 @@ function Papoi.layout(x,y,preference)
     local margin = math.min(x,y)&lt;500 and 8 or 24
     local availableX,availableY=math.max(1,x-margin*2),math.max(1,y-margin*2)
     local auto=math.clamp(math.min(x/1400,y/820),1,1.38)
-    local z=math.min(auto*math.clamp(preference or 1,.7,1.4),availableX/348,availableY/226)
+    local requested=auto*math.clamp(tonumber(preference) or 1,.7,1.4)
+    local touch=UserInputService.TouchEnabled
+    local z=math.min(math.max(touch and 1 or .7,requested),availableX/304,availableY/226)
     local w=math.min(912,math.floor(availableX/z+.0001))
     local h=math.min(584,math.floor(availableY/z+.0001))
-    local compact=w&lt;740 or h&lt;398
+    local compact=w&lt;740 or h&lt;398 or (touch and (x&lt;740 or y&lt;398))
     local single=w-(compact and 16 or 196)&lt;648
     return margin,w,h,z,compact,single
 end
@@ -314,16 +316,26 @@ function Papoi.new(options)
         UI:LayoutToasts()
     end
 
+    local function trimToasts(height,incoming)
+        local available=height-(UI.Visible and 24 or 72)
+        local total=incoming or 0
+        for _,rec in ipairs(UI.Toasts) do total+=rec.height+8 end
+        local maximum=incoming and 2 or 3
+        while #UI.Toasts&gt;maximum or (#UI.Toasts&gt;(incoming and 0 or 1) and total&gt;available+8) do
+            total-=UI.Toasts[1].height+8
+            dismiss(UI.Toasts[1],true)
+        end
+    end
+
     function UI:Notify(title,message,kind)
-        if self.Destroyed or not self.Gui then return end
+        if self.Destroyed or not self.Gui or self.Gui.Parent==nil then return end
         title,message=tostring(title or ""),tostring(message or "")
         local previous=self.Toasts[#self.Toasts]
         if previous and previous.title==title and previous.message==message and previous.kind==kind
             and os.clock()-previous.created&lt;.8 then return end
         local bounds=self.Gui.AbsoluteSize
-        local maximum=math.clamp(math.floor((bounds.Y-16)/80),1,3)
-        while #self.Toasts&gt;=maximum do dismiss(self.Toasts[1],true) end
         local height=message=="" and 48 or 72
+        trimToasts(bounds.Y,height+8)
         local view=make("CanvasGroup",{
             Name="Toast",AnchorPoint=Vector2.new(1,1),Position=UDim2.new(1,16,1,-4),
             Size=UDim2.new(1,-24,0,height),GroupTransparency=1,BorderSizePixel=0,ZIndex=950,
@@ -336,12 +348,13 @@ function Papoi.new(options)
         local badge=self:Frame(view,{Position=UDim2.fromOffset(12,12),Size=UDim2.fromOffset(24,24)},tone)
         corner(badge,12)
         local glyph=kind=="ok" and "✓" or (kind=="warn" or kind=="err") and "!" or "i"
-        make("TextLabel",{Text=glyph,TextSize=16,Font=FONT_BOLD,BackgroundTransparency=1,
+        local symbol=make("TextLabel",{Text=glyph,TextSize=16,Font=FONT_BOLD,BackgroundTransparency=1,
             Size=UDim2.fromScale(1,1),TextColor3=accentInk(self.Theme[tone])},badge)
+        self:Bind(symbol,"TextColor3",function() return accentInk(self.Theme[tone]) end)
         self:Text(view,title,{Position=UDim2.fromOffset(46,message=="" and 13 or 9),
             Size=UDim2.new(1,-86,0,22),Font=FONT_BOLD,TextSize=15,TextTruncate=Enum.TextTruncate.AtEnd},"Text")
         if message~="" then
-            self:Text(view,message,{Position=UDim2.fromOffset(46,30),Size=UDim2.new(1,-60,0,34),
+            self:Text(view,message,{Position=UDim2.fromOffset(46,30),Size=UDim2.new(1,-90,0,34),
                 TextSize=13,TextWrapped=true,TextYAlignment=Enum.TextYAlignment.Top,TextTruncate=Enum.TextTruncate.AtEnd},"Muted")
         end
         local close=make("TextButton",{Name="Fechar",Text="×",TextSize=19,Font=FONT,BackgroundTransparency=1,
@@ -355,16 +368,26 @@ function Papoi.new(options)
         pcall(playChime,kind)
     end
 
+    local drag
+    local function invoke(callback,...)
+        if not callback then return true end
+        local ok,reason=pcall(callback,...)
+        if not ok then warn("PapoiUI: "..tostring(reason)) end
+        return ok
+    end
+
     local function cancelHold()
         if UI.stopHold then UI.stopHold() end
     end
 
     function UI:Destroy(external)
         if self.Destroyed then return end
+        self.Destroyed=true
+        self.Visible=false
+        drag=nil
         cancelHold()
-        if self.releaseSlider then self.releaseSlider() end
-        self.Destroyed = true
-        if self.CancelCapture then self.CancelCapture() end
+        invoke(self.releaseSlider)
+        invoke(self.CancelCapture)
         for _, c in ipairs(self.Connections) do pcall(function() c:Disconnect() end) end
         self.Connections = {}
         for obj in pairs(activeTweens) do cancelTween(obj) end
@@ -375,8 +398,11 @@ function Papoi.new(options)
         self.Dynamic = {}
         self.Bindings = {}
         self.ActiveTab = nil
-        self.tabs = {}
+        table.clear(self.tabs)
+        self.GuiParent=nil
+        chime=nil
         self.statusDot,self.statusText,self.ScaleObj=nil,nil,nil
+        self.releaseSlider,self.dragSlider,self.endSlider,self.CancelCapture=nil,nil,nil,nil
     end
 
     UI.Unload = UI.Destroy
@@ -409,6 +435,7 @@ function Papoi.new(options)
             BackgroundTransparency = 0,
         }, "Hover")
         corner(track, 11)
+        UI:Bind(make("UIStroke",{Thickness=1,Transparency=.4},track),"Color","Muted")
         local knob = UI:Frame(track, { Position = UDim2.fromOffset(2, 2), Size = UDim2.fromOffset(18, 18) }, "Muted")
         corner(knob, 9)
         local lastOn, lastTheme = nil, nil
@@ -423,8 +450,7 @@ function Papoi.new(options)
             }, T_SOFT)
         end
         UI:Connect(hit.Activated, function()
-            set(not get())
-            sync()
+            if invoke(set,not get()) then invoke(sync) end
         end)
         UI:RegisterControl({ sync = sync })
         sync()
@@ -439,6 +465,7 @@ function Papoi.new(options)
     end
 
     function Group:slider(label, minv, maxv, step, get, set, opts)
+        assert(type(step)=="number" and step&gt;0 and step&lt;math.huge and maxv&gt;=minv,"Intervalo ou passo inválido")
         opts = opts or {}
         local row = self:nextRow(62)
         UI:Text(row, label, { Size = UDim2.new(1, -60, 0, 14), TextSize = 14, TextTruncate = Enum.TextTruncate.AtEnd }, "Text")
@@ -473,44 +500,73 @@ function Papoi.new(options)
             if valueText.Text ~= t then valueText.Text = t end
         end
 
-        local touch, scrollLock, wasEnabled
+        local touch, scrollLock, wasEnabled, startX, startY, adjusting
         local function release()
             if not touch then return end
             touch=nil
             UI.dragSlider,UI.endSlider,UI.releaseSlider=nil,nil,nil
             if scrollLock then scrollLock.ScrollingEnabled=wasEnabled end
             scrollLock=nil
-            if opts.onRelease then opts.onRelease() end
+            local commit=adjusting
+            adjusting=false
+            if commit then invoke(opts.onRelease) end
         end
-        local function fromX(x)
+        local function setFromX(x)
             local a = clamp((x - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X), 0, 1)
-            local snapped = clamp(minv + roundTo(a * (maxv - minv), step), minv, maxv)
-            if math.abs(snapped-get())&gt;1e-7 then
+            local snapped = a&gt;=1 and maxv or clamp(minv + roundTo(a * (maxv - minv), step), minv, maxv)
+            local current=tonumber(get())
+            if not current or math.abs(snapped-current)&gt;1e-7 then
                 set(snapped)
                 sync()
             end
         end
-        local function move(input)
-            if input==touch or (touch.UserInputType==Enum.UserInputType.MouseButton1
-                and input.UserInputType==Enum.UserInputType.MouseMovement) then
-                fromX(input.Position.X)
-            end
+        local function fromX(x)
+            if not invoke(setFromX,x) then release() end
         end
-        local function finish(input)
-            if input==touch or (touch.UserInputType==Enum.UserInputType.MouseButton1
-                and input.UserInputType==Enum.UserInputType.MouseButton1) then release() end
-        end
-        UI:Connect(hit.InputBegan,function(input)
-            if UI.releaseSlider then return end
-            if input.UserInputType~=Enum.UserInputType.MouseButton1 and input.UserInputType~=Enum.UserInputType.Touch then return end
-            touch=input
-            UI.dragSlider,UI.endSlider,UI.releaseSlider=move,finish,release
+        local function beginAdjust()
+            adjusting=true
             scrollLock=hit:FindFirstAncestorWhichIsA("ScrollingFrame")
             if scrollLock then
                 wasEnabled=scrollLock.ScrollingEnabled
                 scrollLock.ScrollingEnabled=false
             end
+        end
+        local function move(input)
+            if input~=touch and not (touch.UserInputType==Enum.UserInputType.MouseButton1
+                and input.UserInputType==Enum.UserInputType.MouseMovement) then return end
+            if not adjusting then
+                local dx=math.abs(input.Position.X-startX)
+                local dy=math.abs((input.Position.Y or 0)-startY)
+                if math.max(dx,dy)&lt;6 then return end
+                if dy&gt;=dx then release() return end
+                beginAdjust()
+            end
             fromX(input.Position.X)
+        end
+        local function finish(input)
+            if input~=touch and not (touch.UserInputType==Enum.UserInputType.MouseButton1
+                and input.UserInputType==Enum.UserInputType.MouseButton1) then return end
+            if not adjusting and input.UserInputState~=Enum.UserInputState.Cancel then
+                local dx=math.abs(input.Position.X-startX)
+                local dy=math.abs((input.Position.Y or 0)-startY)
+                if dy&lt;6 or dx&gt;dy then
+                    adjusting=true
+                    fromX(input.Position.X)
+                end
+            end
+            release()
+        end
+        UI:Connect(hit.InputBegan,function(input)
+            if drag or UI.stopHold or UI.releaseSlider or not UI.Visible then return end
+            if input.UserInputType~=Enum.UserInputType.MouseButton1 and input.UserInputType~=Enum.UserInputType.Touch then return end
+            touch=input
+            startX,startY=input.Position.X,input.Position.Y or 0
+            adjusting=false
+            UI.dragSlider,UI.endSlider,UI.releaseSlider=move,finish,release
+            if input.UserInputType==Enum.UserInputType.MouseButton1 then
+                beginAdjust()
+                fromX(startX)
+            end
         end)
         UI:RegisterControl({ sync = sync })
         sync()
@@ -542,8 +598,7 @@ function Papoi.new(options)
             local t = UI:Text(b, opt[2], { Size = UDim2.fromScale(1, 1), TextSize = 13, TextXAlignment = Enum.TextXAlignment.Center, Font = FONT_MED }, "Muted")
             local entry = { key = opt[1], btn = b, label = t, active = false }
             UI:Connect(b.Activated, function()
-                set(opt[1])
-                UI:Refresh()
+                if invoke(set,opt[1]) then UI:Refresh() end
             end)
             UI:Connect(b.MouseEnter, function()
                 if not entry.active then
@@ -620,19 +675,19 @@ function Papoi.new(options)
                 owner=nil
             end
             local function press(direction,input)
-                if holding or UI.stopHold or UI.releaseSlider then return end
+                if drag or holding or UI.stopHold or UI.releaseSlider or not UI.Visible then return end
                 owner=input
                 UI.stopHold,UI.holdInput=release,input
                 holding = true
                 holdGen = holdGen + 1
                 local gen = holdGen
-                step(direction)
+                if not invoke(step,direction) then release() return end
                 task.spawn(function()
                     task.wait(0.35)
                     local reps = 0
                     while holding and gen == holdGen and reps &lt; 60
                         and not UI.Destroyed and UI.Visible do
-                        step(direction)
+                        if not invoke(step,direction) then release() return end
                         reps = reps + 1
                         task.wait(0.05)
                     end
@@ -679,7 +734,7 @@ function Papoi.new(options)
                 Name = "Btn_" .. tostring(item.label or i),
                 Size = UDim2.new(1 / n, -((n - 1) * 4) / n, 0, ROW),
                 LayoutOrder = i,
-            }, item.primary and "Accent" or "Hover", item.primary and item.getEnabled or nil)
+            }, item.primary and "Accent" or "Hover", item.getEnabled)
             corner(b, 9)
             local t = UI:Text(b, item.label or "", {
                 Position = UDim2.fromOffset(4, 0), Size = UDim2.new(1, -8, 1, 0), TextWrapped = true,
@@ -701,11 +756,11 @@ function Papoi.new(options)
                     local txt = item.getText()
                     if entry.label.Text ~= txt then entry.label.Text = txt end
                 end
-                if item.primary and item.getEnabled then
+                if item.getEnabled then
                     local on = item.getEnabled() and true or false
-                    local bg = on and UI.Theme.Accent or UI.Theme.Hover
+                    local bg = on and item.primary and UI.Theme.Accent or UI.Theme.Hover
                     if entry.btn.BackgroundColor3 ~= bg then entry.btn.BackgroundColor3 = bg end
-                    local fg = on and UI.Theme.AccentText or UI.Theme.Muted
+                    local fg = on and (item.primary and UI.Theme.AccentText or UI.Theme.Text) or UI.Theme.Muted
                     if entry.label.TextColor3 ~= fg then entry.label.TextColor3 = fg end
                 end
             end
@@ -751,6 +806,7 @@ function Papoi.new(options)
             local dot = UI:Frame(cell, { Position = UDim2.fromOffset(0, 7), Size = UDim2.fromOffset(6, 6), BackgroundTransparency = 0 })
             dot.BackgroundColor3 = item[1]
             corner(dot, 999)
+            UI:Bind(make("UIStroke",{Thickness=1,Transparency=.3},dot),"Color","Muted")
             UI:Text(cell, item[2], { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -10, 1, 0), TextSize = 13, TextTruncate = Enum.TextTruncate.AtEnd }, "Muted")
         end
     end
@@ -906,6 +962,7 @@ function Papoi.new(options)
             stroke.Color = UI.Theme.Accent
             chipText.TextColor3 = UI.Theme.Accent
             captureConn = UI:Connect(UserInputService.InputBegan, function(input)
+                local chosen
                 if input.UserInputType == Enum.UserInputType.MouseButton1
                     or input.UserInputType == Enum.UserInputType.MouseButton2
                     or input.UserInputType == Enum.UserInputType.Touch then
@@ -918,11 +975,11 @@ function Papoi.new(options)
                         return
                     end
                     if not opts.allowMouse then return end
-                    set(input.UserInputType.Name)
+                    chosen=input.UserInputType.Name
                 elseif input.KeyCode ~= Enum.KeyCode.Unknown then
                     local name = input.KeyCode.Name
                     if input.KeyCode == Enum.KeyCode.Backspace then
-                        set("")
+                        chosen=""
                     elseif input.KeyCode == Enum.KeyCode.Escape then
                         stopCapture()
                         sync()
@@ -931,13 +988,13 @@ function Papoi.new(options)
                         reject(name)
                         return
                     else
-                        set(name)
+                        chosen=name
                     end
                 else
                     return
                 end
                 stopCapture()
-                sync()
+                invoke(set,chosen)
                 UI:Refresh()
             end)
             focusConn = UI:Connect(UserInputService.WindowFocusReleased, function()
@@ -1077,11 +1134,11 @@ function Papoi.new(options)
     line(searchWrap,21,25,7,2,45,"Muted")
     local search=make("TextBox",{PlaceholderText="Buscar na aba",ClearTextOnFocus=false,
         Text="",Font=FONT,TextSize=14,TextXAlignment=Enum.TextXAlignment.Left,BackgroundTransparency=1,
-        Position=size(34,0),Size=pos(1,-69,1,0),ClipsDescendants=true},searchWrap)
+        Position=size(34,0),Size=pos(1,-40,1,0),ClipsDescendants=true},searchWrap)
     UI:Bind(search,"TextColor3","Text")
     UI:Bind(search,"PlaceholderColor3","Muted")
-    local clear=UI:Button(searchWrap,{Position=pos(1,-36,0,0),Size=size(36,44),Visible=false})
-    text(clear,"×",0,0,36,44,20,"Muted").TextXAlignment=center
+    local clear=UI:Button(searchWrap,{Position=pos(1,-44,0,0),Size=size(44,44),Visible=false})
+    text(clear,"×",0,0,44,44,20,"Muted").TextXAlignment=center
     local empty=text(content,"Nada encontrado nesta aba",0,18,nil,42,15,"Muted")
     empty.TextXAlignment=center
     empty.Visible=false
@@ -1109,6 +1166,7 @@ function Papoi.new(options)
         if not tab then return end
         local query=normalize(search.Text):match("^%s*(.-)%s*$")
         clear.Visible=query~=""
+        search.Size=pos(1,clear.Visible and -78 or -40,1,0)
         local found=false
         for _,g in ipairs(tab.groups) do
             local match=query=="" or string.find(normalize(g.title),query,1,true)~=nil
@@ -1136,18 +1194,22 @@ function Papoi.new(options)
     UI:Connect(clear.Activated,function() search.Text="" end)
     local function arrange(tab)
         tab.icon.Visible=not compact
-        tab.btn.Size=compact and size(math.max(60,math.floor((width-24-4*(#tabs-1))/#tabs)),44) or pos(1,0,0,46)
+        tab.btn.Size=compact and size(math.max(52,math.floor((width-24-4*(#tabs-1))/#tabs)),44) or pos(1,0,0,46)
+        tab.caption.TextSize=compact and width&lt;340 and 13 or 14
         tab.caption.Position=size(compact and 0 or 42,0)
         tab.caption.Size=pos(1,compact and 0 or -48,1,0)
         tab.caption.TextXAlignment=compact and center or Enum.TextXAlignment.Left
         -- Margens, barra e vão são descontados uma única vez em unidades locais.
-        local available=width-(compact and 16 or 196)-28
+        local inset=width&lt;316 and 6 or 12
+        tab.left.Position=size(inset,0)
+        local available=width-(compact and 16 or 196)-2*inset-4
         local columnWidth=single and available or math.floor((available-12)/2)
         tab.left.Size=size(columnWidth,0)
-        tab.right.Position=size(12+columnWidth+12,0)
+        tab.right.Position=size(inset+columnWidth+12,0)
         tab.right.Size=size(columnWidth,0)
         tab.right.Visible=not single
         for _,g in ipairs(tab.groups) do
+            if g.resize then g.resize(columnWidth-26) end
             local dest=single and tab.left or g.column
             if g.view.Parent~=dest then g.view.Parent=dest end
         end
@@ -1171,6 +1233,7 @@ function Papoi.new(options)
     function UI:Fit()
         local vp=safe.AbsoluteSize
         if self.Destroyed or vp.X&lt;32 or vp.Y&lt;32 then return end
+        trimToasts(vp.Y)
         local _,w,h,z,mobile,one=Papoi.layout(vp.X,vp.Y,config.scale)
         local changed=compact~=mobile or single~=one
         width,height,zoom,compact,single=w,h,z,mobile,one
@@ -1181,10 +1244,10 @@ function Papoi.new(options)
         side.Position=compact and size(12,56) or size(12,64)
         side.Size=compact and pos(1,-24,0,46) or pos(0,162,1,-76)
         searchWrap.Parent=compact and header or side
-        searchWrap.Position=compact and size(135,7) or size(0,0)
-        searchWrap.Size=compact and pos(1,-190,0,44) or pos(1,0,0,44)
+        searchWrap.Position=compact and size(125,7) or size(0,0)
+        searchWrap.Size=compact and pos(1,-177,0,44) or pos(1,0,0,44)
         search.PlaceholderText=compact and "Buscar" or "Buscar na aba"
-        brand.Size=size(compact and 80 or 126,60)
+        brand.Size=size(compact and 70 or 126,60)
         status.Visible=not compact and UI.statusText.Text~="" and not hiddenStatus(UI.statusText.Text)
         nav.Position=size(0,compact and 0 or 56)
         nav.Size=pos(1,0,1,compact and 0 or -56)
@@ -1209,23 +1272,22 @@ function Papoi.new(options)
     end
     function UI:Move(x,y)
         xy=reposition(x,y)
-        if config.onMove then config.onMove(xy) end
+        if config.onMove then invoke(config.onMove,xy) end
     end
     function UI:Align(mode)
         config.align=mode
         xy=nil
         place()
-        if config.onMove then config.onMove(nil,mode) end
+        if config.onMove then invoke(config.onMove,nil,mode) end
     end
     function UI:SetReducedMotion(value)
         self.ReducedMotion=value==true
     end
-    local drag
     function UI:SetVisible(show)
         if self.Destroyed then return end
         if not show then
             cancelHold()
-            if drag and xy and config.onMove then config.onMove(xy) end
+            if drag and xy and config.onMove then invoke(config.onMove,xy) end
             drag=nil
         end
         self.Visible=show
@@ -1235,11 +1297,13 @@ function Papoi.new(options)
         logo.Size=show and size(30,30) or size(24,24)
         logo.Position=show and size(16,15) or size(10,11)
         restore.Visible=not show
+        trimToasts(safe.AbsoluteSize.Y)
         if self.ActiveTab and self.ActiveTab.monitor then self.ActiveTab.monitor(show) end
         if not show and self.releaseSlider then self.releaseSlider() end
         if self.CancelCapture then self.CancelCapture() end
         if not show then search:ReleaseFocus() end
-        if config.onVisible then config.onVisible(show) end
+        invoke(config.onVisible,show)
+        if self.Destroyed or self.epoch~=id then return end
         if show then
             root.Visible=true
             place()
@@ -1273,7 +1337,7 @@ function Papoi.new(options)
     local function drop()
         cancelHold()
         if UI.releaseSlider then UI.releaseSlider() end
-        if drag and xy and config.onMove then config.onMove(xy) end
+        if drag and xy and config.onMove then invoke(config.onMove,xy) end
         drag=nil
     end
     UI:Connect(UserInputService.InputEnded,function(input)
@@ -1316,7 +1380,7 @@ function Papoi.new(options)
         self.page.Visible=true
         self.page.Position=size(previous and previous.index&gt;self.index and -14 or 14,0)
         anim(self.page,{Position=size(0,0)},T_ENTER)
-        if config.onTab then config.onTab(self) else UI:Refresh(true) end
+        if not config.onTab or not invoke(config.onTab,self) then UI:Refresh(true) end
     end
     function Tab:group(title,sideName)
         local index=#self.groups+1
@@ -1383,10 +1447,20 @@ function Papoi.new(options)
             local row=group:nextRow(86)
             local value=text(row,"—"..unit,0,0,108,30,22,"Text",true)
             value.Name=isPing and "PingValue" or "FPSValue"
-            local summary=text(row,"",105,0,nil,30,12,"Muted")
-            summary.Size=pos(1,-105,0,30)
+            local summary=text(row,"",116,0,nil,30,12,"Muted")
+            summary.Size=pos(1,-116,0,30)
             summary.TextXAlignment=Enum.TextXAlignment.Right
             local plot=UI:Frame(row,{Position=size(0,34),Size=pos(1,0,0,52),ClipsDescendants=true})
+            group.resize=function(innerWidth)
+                local narrow=innerWidth&lt;260
+                value.Size=size(narrow and innerWidth or 108,30)
+                summary.Position=size(narrow and 0 or 116,narrow and 29 or 0)
+                summary.Size=pos(1,narrow and 0 or -116,0,narrow and 18 or 30)
+                summary.TextXAlignment=narrow and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right
+                plot.Position=size(0,narrow and 50 or 34)
+                row.Size=pos(1,0,0,narrow and 102 or 86)
+            end
+            group.resize(math.max(0,self.left.Size.X.Offset-26))
             local strip=UI:Frame(plot,{Size=UDim2.fromScale(1,1)})
             local segments,bars,history={},{},{}
             local previous,previousWidth
@@ -1420,7 +1494,7 @@ function Papoi.new(options)
                 if #history==count+2 and #segments==count+1 and history[1]==n and lo==hi and previous==n and previousWidth==w then return end
                 previous,previousWidth=lo==hi and n or nil,w
                 local span=math.max(hi-lo,isPing and 24 or 14)
-                local function y(x) return 25+((lo+hi)*.5-x)*38/span end
+                local function y(x) return 25+((lo+hi)*.5-math.clamp(x,lo,hi))*38/span end
                 local step=w/count
                 strip.Visible=true
                 local needed=#history-1
@@ -1449,7 +1523,14 @@ function Papoi.new(options)
         local fps,ping=series("Taxa de quadros",false),series("Ping",true)
         local elapsed,frames=0,0
         local connection
+        local pausedAt
         local function sample(dt)
+            if dt&gt;2 then
+                elapsed,frames=0,0
+                fps(nil)
+                ping(nil)
+                return
+            end
             elapsed+=dt
             frames+=1
             if elapsed&lt;interval then return end
@@ -1460,8 +1541,14 @@ function Papoi.new(options)
         end
         self.monitor=function(on)
             if on and not connection then
+                if pausedAt and os.clock()-pausedAt&gt;=interval then
+                    fps(nil)
+                    ping(nil)
+                end
+                pausedAt=nil
                 connection=UI:Connect(render,sample)
             elseif not on and connection then
+                pausedAt=os.clock()
                 UI:Disconnect(connection)
                 connection=nil
                 elapsed,frames=0,0
@@ -1504,6 +1591,7 @@ function Papoi.new(options)
         end
     end
     function UI:SetTheme(name)
+        if self.Destroyed then return false end
         if not THEMES[name] then return false end
         if name==self.ThemeName then return true end
         self.ThemeName=name
@@ -1514,7 +1602,7 @@ function Papoi.new(options)
             tab.btn.BackgroundTransparency=tab==self.ActiveTab and 0 or 1
             tab.caption.TextColor3=tab==self.ActiveTab and self.Theme.Text or self.Theme.Muted
         end
-        if config.onTheme then config.onTheme(name) end
+        invoke(config.onTheme,name)
         self:Refresh()
         self:LayoutToasts()
         return true
