@@ -75,6 +75,10 @@ function Papoi.new(options)
         return (s:gsub("%.", ","))
     end
 
+    local sinuca=config.name=="SinucaHub"
+    local function hiddenStatus(value)
+        return sinuca and (value=="fora de mesa" or value=="Fora de mesa" or value=="sua vez" or value=="Sua vez")
+    end
     local function clamp(v, a, b)
         return math.max(a, math.min(b, v))
     end
@@ -208,6 +212,7 @@ function Papoi.new(options)
             BorderSizePixel = 0,
             Font = FONT,
             TextSize = 14,
+            TextTruncate = Enum.TextTruncate.AtEnd,
             TextXAlignment = Enum.TextXAlignment.Left,
         }
         for k, v in pairs(props or {}) do p[k] = v end
@@ -262,58 +267,90 @@ function Papoi.new(options)
         self.Bindings = live
     end
 
-    function UI:Notify(title, text, kind)
-        if not self.Gui or self.Destroyed then return end
-        while #self.Toasts &gt;= 3 do
-            local old = table.remove(self.Toasts, 1)
-            if old and old.Parent then old:Destroy() end
+    local chime, lastSound = nil, -math.huge
+    local exitInfo = TweenInfo.new(.16,Enum.EasingStyle.Quad,Enum.EasingDirection.In)
+    local function playChime(kind)
+        local now=os.clock()
+        if config.toastSound==false or now-lastSound&lt;.45 then return end
+        lastSound=now
+        if not chime then
+            chime=make("Sound",{
+                Name="PapoiChime",SoundId=config.toastSound or "rbxassetid://12221990",
+                Volume=math.clamp(tonumber(config.toastVolume) or .16,0,1),
+            },UI.Gui)
         end
-        local kindColor = kind == "ok" and self.Theme.Online or kind == "warn" and self.Theme.Warn
-            or kind == "err" and self.Theme.Err or self.Theme.Accent
-        local frame = self:Frame(self.Gui, {
-            Name = "Toast",
-            AnchorPoint = Vector2.new(1, 1),
-            Position = UDim2.new(1, -12, 1, -12),
-            Size = UDim2.fromOffset(248, 36),
-            ZIndex = 950,
-        }, "Panel")
-        corner(frame, 3)
-        self:Stroke(frame)
-        local dot = self:Frame(frame, { Position = UDim2.fromOffset(10, 15), Size = UDim2.fromOffset(6, 6), BackgroundTransparency = 0, ZIndex = 951 })
-        dot.BackgroundColor3 = kindColor
-        corner(dot, 999)
-        self:Text(frame, title, { Position = UDim2.fromOffset(24, 2), Size = UDim2.new(1, -32, 0, 17), TextSize = 14, Font = FONT_MED, ZIndex = 951 }, "Text")
-        if text and text ~= "" then
-            self:Text(frame, tostring(text), {
-                Position = UDim2.fromOffset(24, 19),
-                Size = UDim2.new(1, -32, 0, 14),
-                TextSize = 13,
-                TextTruncate = Enum.TextTruncate.AtEnd,
-                ZIndex = 951,
-            }, "Muted")
-        end
-        self.Toasts[#self.Toasts + 1] = frame
-        self:LayoutToasts()
-        task.delay(2.8, function()
-            if frame.Parent then frame:Destroy() end
-            for i, t in ipairs(self.Toasts) do
-                if t == frame then
-                    table.remove(self.Toasts, i)
-                    break
-                end
-            end
-            self:LayoutToasts()
-            self:PruneBindings()
-        end)
+        chime.PlaybackSpeed=kind=="err" and .86 or kind=="warn" and .96 or 1.15
+        chime:Stop()
+        chime:Play()
     end
 
     function UI:LayoutToasts()
-        local n = #self.Toasts
-        for i, t in ipairs(self.Toasts) do
-            if t.Parent then
-                t.Position = UDim2.new(1, -12, 1, -12 - (n - i) * 42)
-            end
+        local y=12
+        for i=#self.Toasts,1,-1 do
+            local rec=self.Toasts[i]
+            anim(rec.view,{Position=UDim2.new(1,-12,1,-y),GroupTransparency=0},T_ENTER)
+            y+=rec.height+8
         end
+    end
+
+    local function dismiss(rec,instant)
+        local index=table.find(UI.Toasts,rec)
+        if not index or UI.Destroyed then return end
+        table.remove(UI.Toasts,index)
+        local view=rec.view
+        local function dispose()
+            cancelTween(view)
+            view:Destroy()
+            if not UI.Destroyed then UI:PruneBindings() end
+        end
+        if instant or UI.ReducedMotion then
+            dispose()
+        else
+            anim(view,{Position=UDim2.new(1,8,1,view.Position.Y.Offset),GroupTransparency=1},exitInfo)
+            task.delay(.17,dispose)
+        end
+        UI:LayoutToasts()
+    end
+
+    function UI:Notify(title,message,kind)
+        if self.Destroyed or not self.Gui then return end
+        title,message=tostring(title or ""),tostring(message or "")
+        local previous=self.Toasts[#self.Toasts]
+        if previous and previous.title==title and previous.message==message and previous.kind==kind
+            and os.clock()-previous.created&lt;.8 then return end
+        local bounds=self.Gui.AbsoluteSize
+        local maximum=math.clamp(math.floor((bounds.Y-16)/80),1,3)
+        while #self.Toasts&gt;=maximum do dismiss(self.Toasts[1],true) end
+        local height=message=="" and 48 or 72
+        local view=make("CanvasGroup",{
+            Name="Toast",AnchorPoint=Vector2.new(1,1),Position=UDim2.new(1,16,1,-4),
+            Size=UDim2.new(1,-24,0,height),GroupTransparency=1,BorderSizePixel=0,ZIndex=950,
+        },self.Gui)
+        make("UISizeConstraint",{MaxSize=Vector2.new(328,height)},view)
+        self:Bind(view,"BackgroundColor3","Panel")
+        corner(view,14)
+        self:Stroke(view)
+        local tone=kind=="ok" and "Online" or kind=="warn" and "Warn" or kind=="err" and "Err" or "Accent"
+        local badge=self:Frame(view,{Position=UDim2.fromOffset(12,12),Size=UDim2.fromOffset(24,24)},tone)
+        corner(badge,12)
+        local glyph=kind=="ok" and "✓" or (kind=="warn" or kind=="err") and "!" or "i"
+        make("TextLabel",{Text=glyph,TextSize=16,Font=FONT_BOLD,BackgroundTransparency=1,
+            Size=UDim2.fromScale(1,1),TextColor3=accentInk(self.Theme[tone])},badge)
+        self:Text(view,title,{Position=UDim2.fromOffset(46,message=="" and 13 or 9),
+            Size=UDim2.new(1,-86,0,22),Font=FONT_BOLD,TextSize=15,TextTruncate=Enum.TextTruncate.AtEnd},"Text")
+        if message~="" then
+            self:Text(view,message,{Position=UDim2.fromOffset(46,30),Size=UDim2.new(1,-60,0,34),
+                TextSize=13,TextWrapped=true,TextYAlignment=Enum.TextYAlignment.Top,TextTruncate=Enum.TextTruncate.AtEnd},"Muted")
+        end
+        local close=make("TextButton",{Name="Fechar",Text="×",TextSize=19,Font=FONT,BackgroundTransparency=1,
+            Position=UDim2.new(1,-44,0,0),Size=UDim2.fromOffset(44,44)},view)
+        self:Bind(close,"TextColor3","Muted")
+        local rec={view=view,height=height,title=title,message=message,kind=kind,created=os.clock()}
+        table.insert(self.Toasts,rec)
+        close.Activated:Connect(function() dismiss(rec) end)
+        self:LayoutToasts()
+        task.delay(message=="" and 2.5 or 3.6,function() dismiss(rec) end)
+        pcall(playChime,kind)
     end
 
     function UI:Destroy(external)
@@ -350,7 +387,7 @@ function Papoi.new(options)
 
     function Group:toggle(label, get, set)
         local row = self:nextRow(ROW)
-        UI:Text(row, label, { Size = UDim2.new(1, -40, 1, 0), TextSize = 14, TextTruncate = Enum.TextTruncate.AtEnd }, "Text")
+        UI:Text(row, label, { Size = UDim2.new(1, -48, 1, 0), TextWrapped = true, TextSize = 14, TextTruncate = Enum.TextTruncate.AtEnd }, "Text")
         local hit = UI:Button(row, { Name = "Hit", Size = UDim2.fromScale(1, 1) })
         UI:Bind(hit, "BackgroundColor3", "Hover")
         hit.BackgroundTransparency = 1
@@ -541,7 +578,7 @@ function Papoi.new(options)
             local minus = UI:Button(f, { Position = UDim2.new(1, -164, 0, 0), Size = UDim2.fromOffset(44, ROW) }, "Panel")
             corner(minus, 2)
             UI:Text(minus, "−", { Size = UDim2.fromScale(1, 1), TextSize = 14, TextXAlignment = Enum.TextXAlignment.Center }, "Text")
-            local plus = UI:Button(f, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -44, 0, 0), Size = UDim2.fromOffset(44, ROW) }, "Panel")
+            local plus = UI:Button(f, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(44, ROW) }, "Panel")
             corner(plus, 2)
             UI:Text(plus, "+", { Size = UDim2.fromScale(1, 1), TextSize = 14, TextXAlignment = Enum.TextXAlignment.Center }, "Text")
             local value = UI:Text(f, "", {
@@ -631,7 +668,7 @@ function Papoi.new(options)
             }, item.primary and "Accent" or "Hover", item.primary and item.getEnabled or nil)
             corner(b, 9)
             local t = UI:Text(b, item.label or "", {
-                Size = UDim2.fromScale(1, 1),
+                Position = UDim2.fromOffset(4, 0), Size = UDim2.new(1, -8, 1, 0), TextWrapped = true,
                 TextSize = 13,
                 Font = FONT_MED,
                 TextXAlignment = Enum.TextXAlignment.Center,
@@ -680,6 +717,10 @@ function Papoi.new(options)
         }, opts.muted and "Muted" or "Text")
         local function sync()
             local t = tostring(getText and getText() or "")
+            if hiddenStatus(t) then t="" end
+            if UI.legacyMenu and self.title=="Atalhos" then t="F1   Abrir ou ocultar o menu" end
+            if UI.legacyMenu and t:find("F1 sempre abre o painel",1,true)==1 then t="" end
+            row.Visible=t~=""
             if label.Text ~= t then label.Text = t end
         end
         UI:RegisterControl({ sync = sync, tab = self.tab }, true)
@@ -774,6 +815,19 @@ function Papoi.new(options)
     end
 
     function Group:keybind(label, get, set, opts)
+        -- Clientes antigos consultam CapturingKey antes de processar os atalhos.
+        -- Assumimos somente o menu, sem consumir teclas de outros aplicativos.
+        if sinuca and label=="Atalho adicional" then
+            if not UI.legacyMenu then
+                UI.legacyMenu=true
+                UI.CapturingKey=true
+                UI:Connect(UserInputService.InputBegan,function(input,processed)
+                    if processed or input.KeyCode~=Enum.KeyCode.F1 or UserInputService:GetFocusedTextBox() then return end
+                    UI:SetVisible(not UI.Visible)
+                end)
+            end
+            return {sync=function() end}
+        end
         opts = opts or {}
         local row = self:nextRow(ROW)
         UI:Text(row, label, { Size = UDim2.new(1, -118, 1, 0), TextSize = 14, TextTruncate = Enum.TextTruncate.AtEnd }, "Text")
@@ -983,7 +1037,7 @@ function Papoi.new(options)
     UI.statusDot=line(status,0,27,7,7,0,"Online")
     UI.statusText=text(status,config.status or "",15,0,nil,60,14,"Muted")
     UI:Connect(UI.statusText:GetPropertyChangedSignal("Text"),function()
-        status.Visible=not UI.Compact and UI.statusText.Text~=""
+        status.Visible=not UI.Compact and UI.statusText.Text~="" and not hiddenStatus(UI.statusText.Text)
     end)
     local close=UI:Button(root,{Name="Minimizar",Position=pos(1,-52,0,7),Size=size(44,44)})
     line(close,14,21,16,2,0,"Text")
@@ -1067,7 +1121,12 @@ function Papoi.new(options)
         tab.caption.Position=size(compact and 0 or 42,0)
         tab.caption.Size=pos(1,compact and 0 or -48,1,0)
         tab.caption.TextXAlignment=compact and center or Enum.TextXAlignment.Left
-        tab.left.Size=pos(single and 1 or .5,single and 0 or -6,0,0)
+        -- Margens, barra e vão são descontados uma única vez em unidades locais.
+        local available=width-(compact and 16 or 196)-28
+        local columnWidth=single and available or math.floor((available-12)/2)
+        tab.left.Size=size(columnWidth,0)
+        tab.right.Position=size(12+columnWidth+12,0)
+        tab.right.Size=size(columnWidth,0)
         tab.right.Visible=not single
         for _,g in ipairs(tab.groups) do
             local dest=single and tab.left or g.column
@@ -1107,7 +1166,7 @@ function Papoi.new(options)
         searchWrap.Size=compact and pos(1,-190,0,44) or pos(1,0,0,44)
         search.PlaceholderText=compact and "Buscar" or "Buscar na aba"
         brand.Size=size(compact and 80 or 126,60)
-        status.Visible=not compact and UI.statusText.Text~=""
+        status.Visible=not compact and UI.statusText.Text~="" and not hiddenStatus(UI.statusText.Text)
         nav.Position=size(0,compact and 0 or 56)
         nav.Size=pos(1,0,1,compact and 0 or -56)
         navLayout.FillDirection=compact and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical
@@ -1234,11 +1293,12 @@ function Papoi.new(options)
             Name=title,LayoutOrder=index,AutomaticSize=Enum.AutomaticSize.Y,Size=pos(1,0,0,0)
         },"Panel")
         corner(card,12)
-        pad(card,13,11)
-        listLayout(card,5)
-        local heading=text(card,title,0,0,nil,24,16,"Text",true)
+        pad(card,0,11)
+        local inner=UI:Frame(card,{Position=size(13,0),Size=pos(1,-26,0,0),AutomaticSize=Enum.AutomaticSize.Y})
+        listLayout(inner,5)
+        local heading=text(inner,title,0,0,nil,24,16,"Text",true)
         heading.LayoutOrder=1
-        local body=UI:Frame(card,{Name="Body",LayoutOrder=2,Size=pos(1,0,0,0),AutomaticSize=Enum.AutomaticSize.Y})
+        local body=UI:Frame(inner,{Name="Body",LayoutOrder=2,Size=pos(1,0,0,0),AutomaticSize=Enum.AutomaticSize.Y})
         listLayout(body,5)
         local g=setmetatable({title=title,column=col,body=body,view=card,order=0,tab=self},Group)
         table.insert(self.groups,g)
@@ -1257,14 +1317,14 @@ function Papoi.new(options)
             VerticalScrollBarInset=Enum.ScrollBarInset.Always,ScrollingDirection=Enum.ScrollingDirection.Y,
         },content)
         self:Bind(page,"ScrollBarImageColor3","Muted")
-        pad(page,12,12)
-        local function column(x,p)
-            local frame=self:Frame(page,{Size=pos(.5,-6,0,0),Position=pos(x,p,0,0),AutomaticSize=Enum.AutomaticSize.Y})
+        pad(page,0,12)
+        local function column()
+            local frame=self:Frame(page,{Size=size(0,0),Position=size(12,0),AutomaticSize=Enum.AutomaticSize.Y})
             listLayout(frame,12)
             return frame
         end
         local tab=setmetatable({index=#tabs+1,title=title,btn=btn,caption=caption,mark=mark,
-            icon=icon(btn,symbol),page=page,groups={},left=column(0,0),right=column(.5,6)},Tab)
+            icon=icon(btn,symbol),page=page,groups={},left=column(),right=column()},Tab)
         table.insert(tabs,tab)
         for _,t in ipairs(tabs) do arrange(t) end
         self:Connect(btn.Activated,function() tab:select() end)

@@ -37,6 +37,12 @@ O [exemplo completo](Exemplo.client.lua) inclui perfil, gráficos de FPS e ping,
 - `ui:Destroy()` encerra as conexões e remove a janela.
 - A opção `mascotImage` de `Papoi.new` aceita uma imagem do Roblox. Se omitida, a biblioteca usa o mascote embutido. O [SVG](mascote.svg) serve como referência visual.
 
+## Notificações
+
+Use `ui:Notify("Ajustes salvos", "O tema foi atualizado.", "ok")`. O terceiro argumento aceita `ok`, `warn`, `err` ou `idle`. A mensagem pode ser vazia.
+
+As notificações respeitam a opção de reduzir movimento. Para ajustar o áudio, passe `toastVolume` entre 0 e 1 em `Papoi.new`. Use `toastSound = false` para silenciar ou informe um ID de áudio no formato `rbxassetid://123456`.
+
 ## Créditos
 
 Alguns controles adaptam código da [LinoriaLib](https://github.com/violin-suzutsuki/LinoriaLib). O aviso de licença MIT original está no início de [PapoiUI.lua](PapoiUI.lua).
